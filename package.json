@@ -1,0 +1,16 @@
+{
+  "name": "elkhodary-referral",
+  "version": "1.0.0",
+  "description": "برنامج الإحالة - صحاب الخضري",
+  "scripts": {
+    "test": "node dev/test.js && node dev/test-barcode.js",
+    "dev": "node dev/server.js --reset"
+  },
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "private": true,
+  "devDependencies": {
+    "@zxing/library": "^0.23.0"
+  }
+}

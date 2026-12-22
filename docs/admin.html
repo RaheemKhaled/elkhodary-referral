@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0F172A">
+<meta name="robots" content="noindex">
+<title>لوحة تحكم برنامج الإحالة</title>
+<link rel="icon" href="img/logo-khodary.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="login" class="hidden">
+  <form class="card login center" id="loginForm">
+    <img class="logo" src="img/logo-khodary.png" alt="" style="width:64px;height:64px">
+    <div style="font-size:20px;font-weight:800;margin-top:10px">لوحة تحكم برنامج الإحالة</div>
+    <label for="pw" style="text-align:right">الباسورد</label>
+    <input class="in" id="pw" type="password" autocomplete="current-password" required>
+    <div id="loginErr" class="err hidden"></div>
+    <button class="btn" style="margin-top:14px">دخول</button>
+  </form>
+</div>
+
+<div id="shell" class="admin hidden">
+  <aside class="side">
+    <div class="brand"><img class="logo" src="img/logo-khodary.png" alt=""><div><b>برنامج الإحالة</b><div class="dim small">لوحة التحكم</div></div></div>
+    <nav id="nav"></nav>
+    <div style="flex:1"></div>
+    <div class="card small" style="padding:10px">
+      <span class="pill ok" id="syncPill">● متصل</span>
+      <div class="dim" style="margin-top:6px">آخر قراءة من بيانات المركز: <span id="lastSync">-</span></div>
+      <button class="btn ghost sm" style="margin-top:8px;width:100%" id="syncBtn">🔄 مزامنة دلوقتي</button>
+    </div>
+    <button class="nav" id="logout" style="margin-top:8px">🚪 خروج</button>
+  </aside>
+  <div class="mtop" id="mnav"></div>
+  <main class="content" id="view"></main>
+</div>
+
+<script src="js/config.js"></script>
+<script src="js/barcode.js"></script>
+<script src="js/common.js"></script>
+<script src="js/admin.js"></script>
+</body>
+</html>
