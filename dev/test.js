@@ -142,6 +142,28 @@ ok(!call({ action: 'lookup', session, q: '01044440004' }).member.name.startsWith
   console.log('  وقت العملاء + الرئيسية مع 3000 عميل:', Date.now() - t0, 'ms');
 }
 
+// اللوحة كلها في طلب واحد + رسايل الواتساب
+{
+  ok(call({ action: 'boot' }).error === 'auth' && call({ action: 'markSent', code: ahmed.code }).error === 'auth', 'بيانات اللوحة محمية');
+  const t0 = Date.now(), b = call({ action: 'boot', session });
+  console.log('  وقت بيانات اللوحة كلها مع 3000 عميل:', Date.now() - t0, 'ms ·', Math.round(JSON.stringify(b).length / 1024), 'KB');
+  const old = call({ action: 'customers', session, q: '01001234821' }).customers[0], a = b.customers.find(c => c.code === ahmed.code);
+  ok(a.token === ahmed.token && a.balance === old.balance && a.visited === old.visited && a.registered === old.registered, 'نفس أرقام شاشة العملاء القديمة');
+  for (const p of ['week', 'month', 'quarter', 'all']) assert.deepStrictEqual(b.periods[p], call({ action: 'dashboard', session, period: p }).kpis);
+  ok(b.offers.length && b.rewards.length === 2 && b.settings.msgMember.includes('{اللينك}'), 'العروض والمكافآت والرسايل جت مع الطلب');
+  ok(a.sentAt === '' && call({ action: 'markSent', session, code: ahmed.code }).ok && call({ action: 'boot', session }).customers.find(c => c.code === ahmed.code).sentAt, 'محادثة العميل اتعلّمت إنها اتفتحت');
+  ok(call({ action: 'me', c: ahmed.code, t: ahmed.token }).msgFriend.includes('{رقم الباركود}'), 'رسالة الصحاب الأصلية بتوصل لصفحة العميل');
+  ok(!call({ action: 'saveSettings', session, settings: { msgFriend: 'من غير لينك', centerWhatsapp: '01000000000' } }).ok && call({ action: 'boot', session }).settings.centerWhatsapp === '', 'رسالة من غير لينك تترفض ومفيش حاجة تتحفظ');
+  ok(!call({ action: 'saveSettings', session, settings: { centerWhatsapp: '123' } }).ok, 'رقم واتساب غلط يترفض');
+  ok(call({ action: 'saveSettings', session, settings: { msgFriend: 'تعالى\n{اللينك}', centerWhatsapp: '0100 000 0000' } }).ok, 'حفظ الرسالة ورقم المركز');
+  const me = call({ action: 'me', c: ahmed.code, t: ahmed.token });
+  ok(me.msgFriend === 'تعالى\n{اللينك}' && me.centerWhatsapp === '01000000000', 'التعديل بيظهر للعميل على طول');
+  ok(!('msgMember' in me) && !JSON.stringify(call({ action: 'inviteInfo', r: ahmed.code })).includes(ahmed.token), 'الصفحة العامة مفيهاش مفتاح العميل');
+  const fs = require('fs'), cf = path.join(dir, 'center.json'), cj = JSON.parse(fs.readFileSync(cf, 'utf8'));
+  cj.Customers.find(r => r[2] === '01001234821')[1] = 'أحمد الجديد'; fs.writeFileSync(cf, JSON.stringify(cj)); call({ action: 'syncNow', session });
+  ok(call({ action: 'boot', session }).customers.find(c => c.code === ahmed.code).name === 'أحمد الجديد', 'الاسم بيتحدث لو اتغير في المركز');
+}
+
 // انتهاء صلاحية النقاط
 const L = rt.own().getSheetByName('Ledger');
 const fresh = createRuntime(dir); // يقرا من الملف

@@ -11,14 +11,14 @@
  */
 
 var CENTER_SPREADSHEET_ID = '1yWk_nSVMuj1e2FwvJkKAo-pb1UiTkg5HEdveq12myZc'; // شيت المركز (قراءة فقط)
-var API_VERSION = 1;
+var API_VERSION = 2;
 var SESSION_HOURS = 6; // أقصى مدة بيسمح بيها CacheService
 
 // ====== شكل الجداول في شيت الإحالة ======
 var SCHEMA = {
   Members: {
-    keys: ['code', 'token', 'name', 'phone', 'centerCustomerId', 'referredBy', 'createdAt'],
-    titles: ['الكود', 'مفتاح الصفحة (سري)', 'الاسم', 'الموبايل', 'كود العميل في المركز', 'جه عن طريق', 'تاريخ التسجيل']
+    keys: ['code', 'token', 'name', 'phone', 'centerCustomerId', 'referredBy', 'createdAt', 'waSentAt'],
+    titles: ['الكود', 'مفتاح الصفحة (سري)', 'الاسم', 'الموبايل', 'كود العميل في المركز', 'جه عن طريق', 'تاريخ التسجيل', 'آخر مرة اتفتحت محادثته']
   },
   Referrals: {
     keys: ['id', 'referrerCode', 'friendCode', 'friendName', 'friendPhone', 'offerId', 'offerName', 'discountType', 'discountValue', 'maxDiscount', 'validTo', 'points', 'pointsFrom', 'pointsTo', 'minInvoice', 'status', 'registeredAt', 'visitedAt', 'invoiceId', 'invoiceTotal', 'note'],
@@ -46,7 +46,11 @@ var DEFAULT_SETTINGS = {
   centerName: 'مركز خالد الخضري لصيانة السيارات',
   pointsExpiryMonths: '12',
   maxReferralsPerMonth: '10',
-  lastSyncAt: ''
+  lastSyncAt: '',
+  centerWhatsapp: '',
+  // الكلام اللي بين {} بيتبدل ببيانات العميل وقت الإرسال
+  msgMember: 'أهلاً يا {الاسم} 👋\nمعاك هدية من مركز خالد الخضري:\nكل صاحب تبعته ياخد {الخصم}، وإنت تاخد {النقاط}.\n\nافتح صفحتك وابعت منها لصحابك:\n{اللينك}\n(اللينك ده ليك إنت بس)',
+  msgFriend: 'تعالى مركز خالد الخضري لصيانة السيارات 🎁\nليك {الخصم} على أول زيارة.\n\nسجّل رقمك من هنا:\n{اللينك}\n\nأو قول للكاشير الرقم ده: {رقم الباركود}'
 };
 
 var STATUS = { registered: 'registered', visited: 'visited', rejected: 'rejected' };
@@ -73,7 +77,7 @@ function jsonOut(obj) {
 function fail(error, message) { return { ok: false, error: error, message: message }; }
 
 var PUBLIC_ACTIONS = { ping: 1, inviteInfo: 1, register: 1, me: 1, login: 1 };
-var WRITE_ACTIONS = { register: 1, login: 1, saveOffer: 1, deleteOffer: 1, saveReward: 1, deleteReward: 1, saveSettings: 1, changePassword: 1, memberLink: 1, redeem: 1, syncNow: 1, rejectReferral: 1, adjustPoints: 1 };
+var WRITE_ACTIONS = { register: 1, login: 1, saveOffer: 1, deleteOffer: 1, saveReward: 1, deleteReward: 1, saveSettings: 1, changePassword: 1, memberLink: 1, redeem: 1, syncNow: 1, markSent: 1, rejectReferral: 1, adjustPoints: 1 };
 
 function handle(req) {
   var action = String(req.action || '');
@@ -106,7 +110,35 @@ function Db() {
   if (!ss) ss = SpreadsheetApp.openById(PropertiesService.getScriptProperties().getProperty('SELF_ID'));
   this.ss = ss;
   this.cache = {};
+  this.groups = {};
 }
+
+// جداول صغيرة نادراً ما بتتغير: صفحات العملاء بتقراها من الذاكرة المؤقتة (دقيقة) بدل الشيت عشان السرعة
+var FAST_TABLES = { Settings: 1, Offers: 1, Rewards: 1 };
+Db.prototype.useFastReads = function () {
+  var keys = Object.keys(FAST_TABLES), self = this;
+  var hit = CacheService.getScriptCache();
+  keys.forEach(function (n) {
+    var v = hit.get('t_' + n);
+    if (v) { self.cache[n] = JSON.parse(v); return; }
+    var text = JSON.stringify(self.all(n));
+    if (text.length < 30000) hit.put('t_' + n, text, 60); // الحد الأقصى 100KB والعربي بياخد أكتر من بايت
+  });
+};
+Db.prototype.changed = function (name) {
+  delete this.groups[name];
+  if (FAST_TABLES[name]) CacheService.getScriptCache().remove('t_' + name);
+};
+
+// صفوف الجدول متجمعة حسب عمود (بدل ما نلف على الجدول كله لكل عميل)
+Db.prototype.group = function (name, key) {
+  var g = this.groups[name];
+  if (!g) {
+    g = this.groups[name] = {};
+    this.all(name).forEach(function (r) { (g[r[key]] = g[r[key]] || []).push(r); });
+  }
+  return g;
+};
 
 Db.prototype.sheet = function (name) {
   var sh = this.ss.getSheetByName(name);
@@ -145,6 +177,7 @@ Db.prototype.insert = function (name, obj) {
   if (at > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 500);
   sh.getRange(at, 1, 1, keys.length).setNumberFormat('@').setValues([row]);
   obj._row = at;
+  this.changed(name);
   if (this.cache[name]) this.cache[name].push(obj);
   return obj;
 };
@@ -161,6 +194,7 @@ Db.prototype.insertMany = function (name, list) {
     return keys.map(function (k) { return safeCell(obj[k]); });
   }));
   delete this.cache[name];
+  this.changed(name);
 };
 
 Db.prototype.update = function (name, obj) {
@@ -168,12 +202,14 @@ Db.prototype.update = function (name, obj) {
   var keys = SCHEMA[name].keys;
   var row = keys.map(function (k) { return safeCell(obj[k]); });
   sh.getRange(obj._row, 1, 1, keys.length).setNumberFormat('@').setValues([row]);
+  this.changed(name);
   return obj;
 };
 
 Db.prototype.remove = function (name, obj) {
   this.sheet(name).deleteRow(obj._row);
   delete this.cache[name];
+  this.changed(name);
 };
 
 Db.prototype.find = function (name, key, value) {
@@ -347,8 +383,10 @@ function activeOffer(db) {
 
 // رصيد النقاط بطريقة "الأقدم يتصرف الأول" مع انتهاء صلاحية النقاط
 function pointsBalance(db, code) {
+  var mine = db.group('Ledger', 'code')[code];
+  if (!mine) return { balance: 0, expired: 0, nextExpiry: null };
   var months = num(db.settings().pointsExpiryMonths, 12);
-  var entries = db.all('Ledger').filter(function (l) { return l.code === code; })
+  var entries = mine.slice()
     .sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
   var lots = []; // {amount, expires}
   var nowMs = Date.now();
@@ -383,7 +421,7 @@ function pointsBalance(db, code) {
 }
 
 function memberStats(db, code) {
-  var refs = db.all('Referrals').filter(function (r) { return r.referrerCode === code; });
+  var refs = db.group('Referrals', 'referrerCode')[code] || [];
   return {
     registered: refs.length,
     visited: refs.filter(function (r) { return r.status === STATUS.visited; }).length
@@ -471,8 +509,18 @@ function processVisits(db, center) {
 // باركود لكل عميل في المركز لسه ملوش (بيشتغل مع كل مزامنة، فالعميل الجديد بياخده لوحده)
 function createMissingMembers(db, center) {
   var phones = {}, codes = {}, list = [], skipped = 0;
-  db.all('Members').forEach(function (m) { phones[m.phone] = 1; codes[m.code] = 1; });
   var custs = center.customers();
+  db.all('Members').forEach(function (m) {
+    phones[m.phone] = 1; codes[m.code] = 1;
+    // الاسم أو الكود اتغير في برنامج المركز: نحدثه هنا كمان
+    var c = custs[m.phone];
+    var name = c ? safeCell(c.name) : '';
+    if (c && ((name && name !== m.name) || (c.id && c.id !== m.centerCustomerId))) {
+      if (name) m.name = name;
+      m.centerCustomerId = c.id;
+      db.update('Members', m);
+    }
+  });
   for (var p in custs) {
     if (phones[p]) continue;
     if (!isValidMobile(p)) { skipped++; continue; } // رقم ناقص أو أرضي: مينفعش يتبعتله واتساب
@@ -521,9 +569,10 @@ ACTIONS.ping = function () { return { ok: true, version: API_VERSION }; };
 
 // ---------- صفحة الدعوة (اللي بيفتحها الصاحب لما يصور الكود) ----------
 ACTIONS.inviteInfo = function (req, db) {
+  db.useFastReads();
   var m = db.find('Members', 'code', cleanCode(req.r));
   if (!m) return fail('bad_code', 'رقم الباركود ده مش صحيح، راجع الـ 8 أرقام اللي تحت الباركود');
-  return { ok: true, referrerName: firstName(m.name), centerName: db.settings().centerName, offer: offerPublic(activeOffer(db)) };
+  return { ok: true, referrerName: firstName(m.name), centerName: db.settings().centerName, centerWhatsapp: db.settings().centerWhatsapp, offer: offerPublic(activeOffer(db)) };
 };
 
 ACTIONS.register = function (req, db) {
@@ -559,12 +608,13 @@ ACTIONS.register = function (req, db) {
   return {
     ok: true, code: member.code, token: member.token, name: firstName(name),
     discount: { discountType: ref.discountType, discountValue: num(ref.discountValue), maxDiscount: num(ref.maxDiscount), validTo: ref.validTo },
-    offer: offerPublic(offer)
+    offer: offerPublic(offer), msgFriend: db.settings().msgFriend
   };
 };
 
 // ---------- صفحة العميل ----------
 ACTIONS.me = function (req, db) {
+  db.useFastReads();
   var m = db.find('Members', 'code', cleanCode(req.c));
   if (!m || !req.t || m.token !== String(req.t)) return fail('bad_link', 'اللينك ده مش صحيح، اطلب لينك صفحتك من المركز');
   var bal = pointsBalance(db, m.code);
@@ -575,7 +625,7 @@ ACTIONS.me = function (req, db) {
   var next = null;
   for (var i = 0; i < rewards.length; i++) if (rewards[i].points > bal.balance) { next = rewards[i]; break; }
   return {
-    ok: true, centerName: db.settings().centerName,
+    ok: true, centerName: db.settings().centerName, centerWhatsapp: db.settings().centerWhatsapp, msgFriend: db.settings().msgFriend,
     member: { code: m.code, name: m.name, firstName: firstName(m.name) },
     balance: bal.balance, nextExpiry: bal.nextExpiry,
     stats: memberStats(db, m.code), friends: friends, rewards: rewards, nextReward: next,
@@ -711,7 +761,9 @@ ACTIONS.rewards = function (req, db) {
   return {
     ok: true,
     rewards: rewardsList(db, false).map(function (r) { r.used = counts[r.id] || 0; return r; }),
-    settings: { pointsExpiryMonths: num(s.pointsExpiryMonths, 12), maxReferralsPerMonth: num(s.maxReferralsPerMonth, 10), centerName: s.centerName }
+    settings: { pointsExpiryMonths: num(s.pointsExpiryMonths, 12), maxReferralsPerMonth: num(s.maxReferralsPerMonth, 10), centerName: s.centerName,
+      centerWhatsapp: s.centerWhatsapp, msgMember: s.msgMember, msgFriend: s.msgFriend },
+    defaultMessages: { msgMember: DEFAULT_SETTINGS.msgMember, msgFriend: DEFAULT_SETTINGS.msgFriend }
   };
 };
 
@@ -737,10 +789,52 @@ ACTIONS.deleteReward = function (req, db) {
 
 ACTIONS.saveSettings = function (req, db) {
   var s = req.settings || {};
+  var msgs = ['msgMember', 'msgFriend'], i, text;
+  // نراجع كل حاجة الأول، عشان ميتحفظش نص التعديل
+  for (i = 0; i < msgs.length; i++) {
+    if (s[msgs[i]] === undefined) continue;
+    text = String(s[msgs[i]]).trim();
+    if (text.indexOf('{اللينك}') < 0) return fail('bad', 'لازم الرسالة يكون فيها {اللينك}، من غيره مش هيعرفوا يفتحوا الصفحة');
+    if (text.length > 1000) return fail('bad', 'الرسالة طويلة، خليها أقل من 1000 حرف');
+  }
+  if (s.centerWhatsapp !== undefined) {
+    var wa = normalizePhone(s.centerWhatsapp);
+    if (wa && !isValidMobile(wa)) return fail('bad', 'رقم الواتساب لازم يكون موبايل مصري 11 رقم');
+    db.setSetting('centerWhatsapp', wa);
+  }
+  for (i = 0; i < msgs.length; i++) if (s[msgs[i]] !== undefined) db.setSetting(msgs[i], String(s[msgs[i]]).trim());
   if (s.pointsExpiryMonths !== undefined) db.setSetting('pointsExpiryMonths', Math.max(0, Math.round(num(s.pointsExpiryMonths))));
   if (s.maxReferralsPerMonth !== undefined) db.setSetting('maxReferralsPerMonth', Math.max(0, Math.round(num(s.maxReferralsPerMonth))));
   if (s.centerName !== undefined && String(s.centerName).trim()) db.setSetting('centerName', String(s.centerName).trim());
   return { ok: true };
+};
+
+// كل بيانات اللوحة في طلب واحد. العملاء من شيت الإحالة نفسه (المزامنة بتجيبهم من المركز)، فمش بنستنى شيت المركز
+ACTIONS.boot = function (req, db) {
+  var periods = {}, d;
+  ['week', 'month', 'quarter', 'all'].forEach(function (p) { d = ACTIONS.dashboard({ period: p }, db); periods[p] = d.kpis; });
+  var rw = ACTIONS.rewards(req, db);
+  return {
+    ok: true, periods: periods, activeOffer: d.activeOffer, top: d.top, pending: d.pending, lastSyncAt: d.lastSyncAt,
+    offers: ACTIONS.offers(req, db).offers, rewards: rw.rewards, settings: rw.settings, defaultMessages: rw.defaultMessages,
+    customers: db.all('Members').map(function (m) {
+      var st = memberStats(db, m.code);
+      return { code: m.code, token: m.token, name: m.name, phone: m.phone, inCenter: !!m.centerCustomerId, sentAt: m.waSentAt,
+        registered: st.registered, visited: st.visited, balance: pointsBalance(db, m.code).balance };
+    }).reverse()
+  };
+};
+
+// اتفتحت محادثة العميل من اللوحة (مش معناها إن الرسالة اتبعتت فعلاً، دي مبنعرفهاش)
+ACTIONS.markSent = function (req, db) {
+  var m = db.find('Members', 'code', cleanCode(req.code));
+  if (!m) return fail('missing', 'العضو مش موجود');
+  var col = SCHEMA.Members.keys.indexOf('waSentAt') + 1;
+  var sh = db.sheet('Members');
+  m.waSentAt = nowIso();
+  sh.getRange(1, col, 1, 1).setValues([[SCHEMA.Members.titles[col - 1]]]);
+  sh.getRange(m._row, col, 1, 1).setNumberFormat('@').setValues([[m.waSentAt]]);
+  return { ok: true, sentAt: m.waSentAt };
 };
 
 // قايمة العملاء: عملاء المركز + أي حد سجل من لينك دعوة
